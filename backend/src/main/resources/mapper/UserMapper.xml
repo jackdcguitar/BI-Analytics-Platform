@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!--
+    使用者 Mapper XML
+    功能：使用者相關的資料庫操作
+-->
+<mapper namespace="com.enterprise.bi.mapper.UserMapper">
+
+    <!-- Result Map -->
+    <resultMap id="UserMap" type="com.enterprise.bi.entity.User">
+        <id property="id" column="id"/>
+        <result property="username" column="username"/>
+        <result property="password" column="password"/>
+        <result property="fullName" column="full_name"/>
+        <result property="email" column="email"/>
+        <result property="role" column="role"/>
+        <result property="status" column="status"/>
+        <result property="lastLoginAt" column="last_login_at"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!--
+        根據使用者名稱查詢使用者
+
+        用途：
+        - 登入驗證時查詢使用者
+        - 獲取使用者的密碼和角色資訊
+
+        索引使用：
+        - uk_username 唯一索引
+    -->
+    <select id="findByUsername" resultMap="UserMap">
+        SELECT *
+        FROM users
+        WHERE username = #{username}
+          AND status = 1
+    </select>
+
+    <!--
+        根據 ID 查詢使用者
+
+        用途：
+        - JWT token 解析後根據 userId 獲取使用者資訊
+    -->
+    <select id="findById" resultMap="UserMap">
+        SELECT *
+        FROM users
+        WHERE id = #{id}
+          AND status = 1
+    </select>
+
+    <!--
+        更新最後登入時間
+
+        用途：
+        - 使用者登入成功後記錄登入時間
+        - 用於統計使用者活躍度
+    -->
+    <update id="updateLastLoginTime">
+        UPDATE users
+        SET last_login_at = NOW()
+        WHERE id = #{userId}
+    </update>
+
+</mapper>

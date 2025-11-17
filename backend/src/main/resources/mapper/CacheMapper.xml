@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!--
+    快取 Mapper XML
+    功能：管理分析快取的 CRUD 操作
+
+    快取策略：
+    - 使用 metric_name + metric_key 作為唯一識別
+    - 支援 UPSERT 操作（存在則更新，不存在則新增）
+    - 定期清理過期快取
+-->
+<mapper namespace="com.enterprise.bi.mapper.CacheMapper">
+
+    <!-- Result Map -->
+    <resultMap id="AnalyticsCacheMap" type="com.enterprise.bi.entity.AnalyticsCache">
+        <id property="id" column="id"/>
+        <result property="metricName" column="metric_name"/>
+        <result property="metricKey" column="metric_key"/>
+        <result property="metricValue" column="metric_value"/>
+        <result property="metricType" column="metric_type"/>
+        <result property="dimension" column="dimension"/>
+        <result property="generatedAt" column="generated_at"/>
+        <result property="expiredAt" column="expired_at"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <!--
+        根據指標名稱和鍵值查詢快取
+
+        用途：
+        - 從快取中讀取預運算結果
+        - 避免重複執行複雜查詢
+
+        索引使用：
+        - uk_metric_cache (metric_name, metric_key) 唯一索引
+    -->
+    <select id="findByMetricNameAndKey" resultMap="AnalyticsCacheMap">
+        SELECT *
+        FROM analytics_cache
+        WHERE metric_name = #{metricName}
+          AND metric_key = #{metricKey}
+    </select>
+
+    <!--
+        新增快取
+
+        說明：
+        - 插入新的快取記錄
+        - generated_at 和 created_at 自動設為當前時間
+    -->
+    <insert id="insert" parameterType="com.enterprise.bi.entity.AnalyticsCache"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO analytics_cache (
+            metric_name,
+            metric_key,
+            metric_value,
+            metric_type,
+            dimension,
+            generated_at,
+            expired_at
+        ) VALUES (
+            #{metricName},
+            #{metricKey},
+            #{metricValue},
+            #{metricType},
+            #{dimension},
+            #{generatedAt},
+            #{expiredAt}
+        )
+    </insert>
+
+    <!--
+        更新快取
+
+        說明：
+        - 更新現有快取的值和生成時間
+        - updated_at 自動更新
+    -->
+    <update id="update" parameterType="com.enterprise.bi.entity.AnalyticsCache">
+        UPDATE analytics_cache
+        SET metric_value = #{metricValue},
+            metric_type = #{metricType},
+            dimension = #{dimension},
+            generated_at = #{generatedAt},
+            expired_at = #{expiredAt}
+        WHERE id = #{id}
+    </update>
+
+    <!--
+        UPSERT 操作（存在則更新，不存在則新增）
+
+        說明：
+        - 使用 MySQL 的 ON DUPLICATE KEY UPDATE 語法
+        - 根據唯一索引 (metric_name, metric_key) 判斷是否存在
+        - 如果存在則更新 metric_value、generated_at 等欄位
+        - 如果不存在則插入新記錄
+
+        為何使用 UPSERT：
+        - Scheduled 任務更新快取時，不需要先查詢是否存在
+        - 減少資料庫查詢次數
+        - 避免併發更新問題
+    -->
+    <insert id="upsert" parameterType="com.enterprise.bi.entity.AnalyticsCache">
+        INSERT INTO analytics_cache (
+            metric_name,
+            metric_key,
+            metric_value,
+            metric_type,
+            dimension,
+            generated_at,
+            expired_at
+        ) VALUES (
+            #{metricName},
+            #{metricKey},
+            #{metricValue},
+            #{metricType},
+            #{dimension},
+            NOW(),
+            #{expiredAt}
+        )
+        ON DUPLICATE KEY UPDATE
+            metric_value = VALUES(metric_value),
+            metric_type = VALUES(metric_type),
+            dimension = VALUES(dimension),
+            generated_at = NOW(),
+            expired_at = VALUES(expired_at)
+    </insert>
+
+    <!--
+        刪除過期的快取
+
+        說明：
+        - 刪除 expired_at 早於當前時間的快取
+        - 由 Scheduled 任務定期執行（例如每日凌晨）
+
+        為何需要清理：
+        - 避免快取表無限增長
+        - 移除過時的分析資料
+    -->
+    <delete id="deleteExpired">
+        DELETE FROM analytics_cache
+        WHERE expired_at IS NOT NULL
+          AND expired_at &lt; NOW()
+    </delete>
+
+    <!--
+        刪除指定指標的快取
+
+        說明：
+        - 刪除特定指標的所有快取
+        - 用於快取失效場景（例如資料重新匯入）
+    -->
+    <delete id="deleteByMetricName">
+        DELETE FROM analytics_cache
+        WHERE metric_name = #{metricName}
+    </delete>
+
+</mapper>

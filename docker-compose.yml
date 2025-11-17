@@ -1,0 +1,90 @@
+# ============================================================
+# 企業資料分析 BI 平台 - Docker Compose 配置
+# 版本：1.0.0
+# ============================================================
+
+version: '3.8'
+
+services:
+  # ========== MySQL 資料庫服務 ==========
+  mysql:
+    image: mysql:8.0
+    container_name: bi-platform-mysql
+    restart: always
+    environment:
+      # MySQL root 密碼（生產環境請使用環境變數）
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123}
+      # 建立資料庫
+      MYSQL_DATABASE: bi_platform
+      # 字元編碼
+      MYSQL_CHARACTER_SET_SERVER: utf8mb4
+      MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      # 資料持久化
+      - mysql_data:/var/lib/mysql
+      # 初始化 SQL 腳本
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+      - ./database/init-data.sql:/docker-entrypoint-initdb.d/02-init-data.sql
+    networks:
+      - bi-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-root123}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ========== 後端 Spring Boot 服務 ==========
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: bi-platform-backend
+    restart: always
+    environment:
+      # Spring Profile
+      SPRING_PROFILES_ACTIVE: prod
+      # 資料庫連線
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/bi_platform?useUnicode=true&characterEncoding=utf8mb4&serverTimezone=Asia/Taipei&useSSL=false
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123}
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - bi-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ========== 前端 Vue3 服務 ==========
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: bi-platform-frontend
+    restart: always
+    environment:
+      # API 基礎 URL
+      VUE_APP_API_BASE_URL: http://localhost:8080/api
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - bi-network
+
+# ========== 網路配置 ==========
+networks:
+  bi-network:
+    driver: bridge
+
+# ========== 持久化儲存 ==========
+volumes:
+  mysql_data:
+    driver: local

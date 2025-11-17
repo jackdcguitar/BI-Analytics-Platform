@@ -1,0 +1,410 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<!--
+    分析查詢 Mapper XML
+    功能：提供所有 BI 分析相關的 SQL 查詢
+
+    SQL 設計原則：
+    1. 使用索引欄位進行篩選（order_date, product_id, customer_id, region_id）
+    2. 避免全表掃描
+    3. 使用適當的 JOIN 減少查詢次數
+    4. 使用 GROUP BY 進行聚合分析
+    5. 中文註釋說明每個查詢的商業邏輯
+-->
+<mapper namespace="com.enterprise.bi.mapper.AnalyticsMapper">
+
+    <!-- ============================================================ -->
+    <!-- Dashboard 摘要查詢 -->
+    <!-- ============================================================ -->
+
+    <!--
+        查詢 Dashboard 摘要資料
+
+        商業邏輯：
+        - 計算總營收（所有已完成訂單的實付金額總和）
+        - 計算總訂單數（已完成訂單數量）
+        - 計算平均訂單金額（總營收 / 訂單數）
+        - 計算總客戶數（啟用狀態的客戶數量）
+
+        SQL 分析：
+        - 使用 IFNULL 處理空值，避免除以 0 錯誤
+        - 只統計 status = 'COMPLETED' 的訂單
+        - 從 orders 表查詢訂單資料，從 customers 表查詢客戶數
+    -->
+    <select id="getDashboardSummary" resultType="com.enterprise.bi.dto.DashboardDTO">
+        SELECT
+            IFNULL(SUM(o.final_amount), 0) AS totalRevenue,
+            COUNT(o.id) AS totalOrders,
+            IFNULL(AVG(o.final_amount), 0) AS avgOrderValue,
+            (SELECT COUNT(*) FROM customers WHERE status = 1) AS totalCustomers
+        FROM orders o
+        WHERE o.status = 'COMPLETED'
+    </select>
+
+    <!--
+        查詢本日統計資料
+
+        商業邏輯：
+        - 統計今日的訂單數和營收
+
+        SQL 分析：
+        - 使用 order_date = #{today} 篩選今日訂單
+        - 利用 idx_order_date 索引提升查詢效能
+    -->
+    <select id="getTodayStatistics" resultType="map">
+        SELECT
+            COUNT(*) AS todayOrders,
+            IFNULL(SUM(final_amount), 0) AS todayRevenue
+        FROM orders
+        WHERE order_date = #{today}
+          AND status = 'COMPLETED'
+    </select>
+
+    <!--
+        查詢本月統計資料
+
+        商業邏輯：
+        - 統計本月的訂單數和營收
+
+        SQL 分析：
+        - 使用 BETWEEN 查詢月初到月底的資料
+        - 利用 idx_order_date 索引進行範圍查詢
+    -->
+    <select id="getMonthStatistics" resultType="map">
+        SELECT
+            COUNT(*) AS monthOrders,
+            IFNULL(SUM(final_amount), 0) AS monthRevenue
+        FROM orders
+        WHERE order_date BETWEEN #{startOfMonth} AND #{endOfMonth}
+          AND status = 'COMPLETED'
+    </select>
+
+    <!-- ============================================================ -->
+    <!-- 銷售趨勢分析 -->
+    <!-- ============================================================ -->
+
+    <!--
+        年度銷售趨勢分析
+
+        商業邏輯：
+        - 按年份統計銷售資料
+        - 計算每年的訂單數、總營收、平均訂單金額
+
+        SQL 分析：
+        - 使用 YEAR(order_date) 提取年份
+        - GROUP BY 年份進行聚合
+        - ORDER BY 年份排序
+        - 使用 idx_order_date 索引
+    -->
+    <select id="getYearlySalesTrend" resultType="com.enterprise.bi.dto.SalesTrendDTO">
+        SELECT
+            YEAR(order_date) AS timeDimension,
+            COUNT(*) AS orderCount,
+            IFNULL(SUM(final_amount), 0) AS totalRevenue,
+            IFNULL(AVG(final_amount), 0) AS avgOrderValue
+        FROM orders
+        WHERE status = 'COMPLETED'
+        <if test="startDate != null">
+            AND order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND order_date &lt;= #{endDate}
+        </if>
+        GROUP BY YEAR(order_date)
+        ORDER BY YEAR(order_date)
+    </select>
+
+    <!--
+        月度銷售趨勢分析
+
+        商業邏輯：
+        - 按年月統計銷售資料
+        - 用於觀察每月銷售變化趨勢
+
+        SQL 分析：
+        - 使用 DATE_FORMAT(order_date, '%Y-%m') 格式化為 YYYY-MM
+        - GROUP BY 年月進行聚合
+        - 適合繪製月度折線圖
+    -->
+    <select id="getMonthlySalesTrend" resultType="com.enterprise.bi.dto.SalesTrendDTO">
+        SELECT
+            DATE_FORMAT(order_date, '%Y-%m') AS timeDimension,
+            COUNT(*) AS orderCount,
+            IFNULL(SUM(final_amount), 0) AS totalRevenue,
+            IFNULL(AVG(final_amount), 0) AS avgOrderValue
+        FROM orders
+        WHERE status = 'COMPLETED'
+        <if test="startDate != null">
+            AND order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND order_date &lt;= #{endDate}
+        </if>
+        GROUP BY DATE_FORMAT(order_date, '%Y-%m')
+        ORDER BY DATE_FORMAT(order_date, '%Y-%m')
+    </select>
+
+    <!--
+        每日銷售趨勢分析
+
+        商業邏輯：
+        - 按日期統計銷售資料
+        - 用於觀察每日銷售波動
+
+        SQL 分析：
+        - 直接使用 order_date 分組
+        - 適合繪製日銷售折線圖
+        - 建議限制日期範圍（如最近 30 天），避免資料量過大
+    -->
+    <select id="getDailySalesTrend" resultType="com.enterprise.bi.dto.SalesTrendDTO">
+        SELECT
+            order_date AS timeDimension,
+            COUNT(*) AS orderCount,
+            IFNULL(SUM(final_amount), 0) AS totalRevenue,
+            IFNULL(AVG(final_amount), 0) AS avgOrderValue
+        FROM orders
+        WHERE status = 'COMPLETED'
+        <if test="startDate != null">
+            AND order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND order_date &lt;= #{endDate}
+        </if>
+        GROUP BY order_date
+        ORDER BY order_date
+    </select>
+
+    <!-- ============================================================ -->
+    <!-- 產品分析 -->
+    <!-- ============================================================ -->
+
+    <!--
+        產品銷售排行
+
+        商業邏輯：
+        - 統計每個產品的銷售數量、銷售金額、訂單數
+        - 按銷售金額降序排列
+        - 支援 Top N 查詢（例如 Top 10）
+
+        SQL 分析：
+        - 多表 JOIN：order_items -> orders -> products -> categories
+        - 使用 SUM(oi.quantity) 計算銷售數量
+        - 使用 SUM(oi.final_price) 計算銷售金額
+        - 使用 COUNT(DISTINCT o.id) 計算訂單數
+        - GROUP BY 產品ID進行聚合
+        - LIMIT 限制結果筆數
+
+        為何這樣寫：
+        - JOIN orders 是為了篩選已完成訂單和日期範圍
+        - JOIN products 是為了取得產品名稱和編號
+        - JOIN categories 是為了取得分類名稱
+        - idx_product_id 索引加速 order_items 的查詢
+    -->
+    <select id="getProductSalesRanking" resultType="com.enterprise.bi.dto.ProductAnalysisDTO">
+        SELECT
+            p.id AS productId,
+            p.product_name AS productName,
+            p.product_code AS productCode,
+            c.category_name AS categoryName,
+            SUM(oi.quantity) AS salesQuantity,
+            SUM(oi.final_price) AS salesRevenue,
+            COUNT(DISTINCT o.id) AS orderCount,
+            AVG(oi.unit_price) AS avgPrice
+        FROM order_items oi
+        INNER JOIN orders o ON oi.order_id = o.id
+        INNER JOIN products p ON oi.product_id = p.id
+        LEFT JOIN categories c ON p.category_id = c.id
+        WHERE o.status = 'COMPLETED'
+        <if test="startDate != null">
+            AND o.order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND o.order_date &lt;= #{endDate}
+        </if>
+        GROUP BY p.id, p.product_name, p.product_code, c.category_name
+        ORDER BY salesRevenue DESC
+        <if test="limit != null">
+            LIMIT #{limit}
+        </if>
+    </select>
+
+    <!--
+        按分類統計銷售
+
+        商業邏輯：
+        - 統計每個分類的銷售資料
+        - 用於分類銷售對比分析
+
+        SQL 分析：
+        - GROUP BY 分類ID
+        - 適合繪製分類銷售圓餅圖
+    -->
+    <select id="getSalesByCategory" resultType="map">
+        SELECT
+            c.id AS categoryId,
+            c.category_name AS categoryName,
+            SUM(oi.quantity) AS salesQuantity,
+            SUM(oi.final_price) AS salesRevenue,
+            COUNT(DISTINCT o.id) AS orderCount
+        FROM order_items oi
+        INNER JOIN orders o ON oi.order_id = o.id
+        INNER JOIN products p ON oi.product_id = p.id
+        INNER JOIN categories c ON p.category_id = c.id
+        WHERE o.status = 'COMPLETED'
+        <if test="startDate != null">
+            AND o.order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND o.order_date &lt;= #{endDate}
+        </if>
+        GROUP BY c.id, c.category_name
+        ORDER BY salesRevenue DESC
+    </select>
+
+    <!-- ============================================================ -->
+    <!-- 客戶分析 -->
+    <!-- ============================================================ -->
+
+    <!--
+        客戶購買排行
+
+        商業邏輯：
+        - 統計每個客戶的購買金額、訂單數
+        - 識別高價值客戶（VIP）
+
+        SQL 分析：
+        - GROUP BY 客戶ID
+        - 包含客戶類型、地區資訊
+        - 適合客戶價值分析
+    -->
+    <select id="getCustomerPurchaseRanking" resultType="map">
+        SELECT
+            c.id AS customerId,
+            c.customer_name AS customerName,
+            c.customer_code AS customerCode,
+            c.customer_type AS customerType,
+            r.region_name AS regionName,
+            COUNT(o.id) AS orderCount,
+            SUM(o.final_amount) AS totalPurchase,
+            AVG(o.final_amount) AS avgOrderValue
+        FROM customers c
+        INNER JOIN orders o ON c.id = o.customer_id
+        LEFT JOIN regions r ON c.region_id = r.id
+        WHERE o.status = 'COMPLETED'
+        <if test="startDate != null">
+            AND o.order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND o.order_date &lt;= #{endDate}
+        </if>
+        GROUP BY c.id, c.customer_name, c.customer_code, c.customer_type, r.region_name
+        ORDER BY totalPurchase DESC
+        <if test="limit != null">
+            LIMIT #{limit}
+        </if>
+    </select>
+
+    <!--
+        按客戶類型統計銷售
+
+        商業邏輯：
+        - 對比不同客戶類型（VIP、一般、企業）的銷售表現
+
+        SQL 分析：
+        - GROUP BY 客戶類型
+        - 用於客戶分群分析
+    -->
+    <select id="getSalesByCustomerType" resultType="map">
+        SELECT
+            c.customer_type AS customerType,
+            COUNT(DISTINCT c.id) AS customerCount,
+            COUNT(o.id) AS orderCount,
+            SUM(o.final_amount) AS totalRevenue,
+            AVG(o.final_amount) AS avgOrderValue
+        FROM customers c
+        INNER JOIN orders o ON c.id = o.customer_id
+        WHERE o.status = 'COMPLETED'
+        <if test="startDate != null">
+            AND o.order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND o.order_date &lt;= #{endDate}
+        </if>
+        GROUP BY c.customer_type
+        ORDER BY totalRevenue DESC
+    </select>
+
+    <!-- ============================================================ -->
+    <!-- 地區分析 -->
+    <!-- ============================================================ -->
+
+    <!--
+        按地區統計銷售
+
+        商業邏輯：
+        - 統計每個地區的銷售資料
+        - 識別高銷售地區
+        - 用於地區銷售策略制定
+
+        SQL 分析：
+        - 透過 customers 表關聯地區
+        - GROUP BY 地區ID
+        - 適合繪製地區銷售地圖
+    -->
+    <select id="getSalesByRegion" resultType="map">
+        SELECT
+            r.id AS regionId,
+            r.region_name AS regionName,
+            r.region_code AS regionCode,
+            COUNT(DISTINCT c.id) AS customerCount,
+            COUNT(o.id) AS orderCount,
+            SUM(o.final_amount) AS totalRevenue,
+            AVG(o.final_amount) AS avgOrderValue
+        FROM regions r
+        INNER JOIN customers c ON r.id = c.region_id
+        INNER JOIN orders o ON c.id = o.customer_id
+        WHERE o.status = 'COMPLETED'
+        <if test="startDate != null">
+            AND o.order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND o.order_date &lt;= #{endDate}
+        </if>
+        GROUP BY r.id, r.region_name, r.region_code
+        ORDER BY totalRevenue DESC
+    </select>
+
+    <!--
+        地區銷售排行
+
+        商業邏輯：
+        - 地區銷售 Top N
+        - 快速識別銷售最好的地區
+    -->
+    <select id="getRegionSalesRanking" resultType="map">
+        SELECT
+            r.id AS regionId,
+            r.region_name AS regionName,
+            r.region_code AS regionCode,
+            COUNT(o.id) AS orderCount,
+            SUM(o.final_amount) AS totalRevenue
+        FROM regions r
+        INNER JOIN customers c ON r.id = c.region_id
+        INNER JOIN orders o ON c.id = o.customer_id
+        WHERE o.status = 'COMPLETED'
+        <if test="startDate != null">
+            AND o.order_date &gt;= #{startDate}
+        </if>
+        <if test="endDate != null">
+            AND o.order_date &lt;= #{endDate}
+        </if>
+        GROUP BY r.id, r.region_name, r.region_code
+        ORDER BY totalRevenue DESC
+        <if test="limit != null">
+            LIMIT #{limit}
+        </if>
+    </select>
+
+</mapper>
